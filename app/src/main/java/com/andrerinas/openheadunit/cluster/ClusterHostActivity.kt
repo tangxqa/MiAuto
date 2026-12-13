@@ -7,11 +7,13 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import com.andrerinas.openheadunit.utils.AppLog
+import java.util.UUID
 
 /**
  * Fallback carrier for the mirror: a real activity launched onto the cluster display.
@@ -30,6 +32,14 @@ class ClusterHostActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The activity is exported so the ADB route can start it on the private cluster display.
+        // The token is generated in-process right before the launch and is unguessable, which keeps
+        // every other app from putting a window on the cluster through this component.
+        if (!launchAuthorized(intent.getStringExtra(EXTRA_TOKEN))) {
+            AppLog.w("Cluster: host activity rejected an unauthorized launch")
+            finish()
+            return
+        }
         // Same reasoning as ClusterPresentation: the stock instrument panels must survive underneath.
         window?.let { window ->
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -64,6 +74,8 @@ class ClusterHostActivity : Activity() {
     override fun onDestroy() {
         mirror?.let { ClusterProjectionController.onSinkLost(it) }
         mirror = null
+        // The token is deliberately kept until its TTL: an activity recreated from the same intent
+        // (locale change and similar) must still be able to authorize itself.
         super.onDestroy()
     }
 
@@ -72,6 +84,27 @@ class ClusterHostActivity : Activity() {
         private const val EXTRA_TOP = "cluster.viewport.top"
         private const val EXTRA_WIDTH = "cluster.viewport.width"
         private const val EXTRA_HEIGHT = "cluster.viewport.height"
+        private const val EXTRA_TOKEN = "cluster_launch_token"
+        private const val TOKEN_TTL_MS = 60_000L
+
+        @Volatile private var expectedToken: String? = null
+        @Volatile private var expectedAtMs = 0L
+
+        /**
+         * Generates the one-time token a launch must carry, and remembers it for [launchAuthorized].
+         *
+         * The ADB route needs the value to put on its `am start-activity` command line, so the
+         * controller asks for it first; the direct `setLaunchDisplayId` route passes it in the intent.
+         */
+        fun prepareAdbLaunch(): String = UUID.randomUUID().toString().also {
+            expectedToken = it
+            expectedAtMs = SystemClock.elapsedRealtime()
+        }
+
+        private fun launchAuthorized(token: String?): Boolean {
+            val expected = expectedToken ?: return false
+            return token == expected && SystemClock.elapsedRealtime() - expectedAtMs <= TOKEN_TTL_MS
+        }
 
         fun newIntent(context: Context, viewport: ClusterDisplayPolicy.Viewport): Intent =
             Intent(context, ClusterHostActivity::class.java).apply {
@@ -80,6 +113,7 @@ class ClusterHostActivity : Activity() {
                 putExtra(EXTRA_TOP, viewport.top)
                 putExtra(EXTRA_WIDTH, viewport.width)
                 putExtra(EXTRA_HEIGHT, viewport.height)
+                putExtra(EXTRA_TOKEN, prepareAdbLaunch())
             }
     }
 }

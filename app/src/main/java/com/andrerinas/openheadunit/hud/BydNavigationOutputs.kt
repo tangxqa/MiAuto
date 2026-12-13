@@ -1,7 +1,6 @@
 package com.andrerinas.openheadunit.hud
 
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.andrerinas.openheadunit.utils.Settings
 import java.util.concurrent.Executors
@@ -20,8 +19,10 @@ object BydNavigationOutputs {
     @Volatile internal var syntheticHold = false
     private var initialized = false
 
-    fun available(context: Context): Boolean = Build.VERSION.SDK_INT >= 28 &&
-        (BydStandaloneHudOutput.available(context) || installed(context, AMAP_PACKAGE) || installed(context, SOMEIP_PACKAGE))
+    fun available(context: Context): Boolean =
+        BydStandaloneHudOutput.available(context) ||
+            installed(context, AMAP_PACKAGE) ||
+            installed(context, SOMEIP_PACKAGE)
 
     /** The SOME/IP gateway that drives the windshield HUD, probed for the diagnostics screen. */
     internal fun probeSomeIp(context: Context): BydGateCheck =

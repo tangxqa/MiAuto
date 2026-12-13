@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.andrerinas.openheadunit.App
 import com.andrerinas.openheadunit.R
+import com.andrerinas.openheadunit.cluster.ClusterProjectionController
 import com.andrerinas.openheadunit.connection.IcocaBridge
 import com.andrerinas.openheadunit.connection.IcocaLinkState
 import com.andrerinas.openheadunit.utils.AppLog
@@ -50,6 +51,9 @@ class IcocaProjectionActivity : AppCompatActivity() {
         // itself non-focusable leaves the whole panel to onTouchEvent below.
         view.isClickable = false
         view.isFocusable = false
+        // The control panel copies this view onto the instrument cluster; registering it here is
+        // what makes the ICCOA picture a mirror source, exactly like AA's projection view.
+        ClusterProjectionController.onProjectionViewAvailable(this, view)
 
         view.holder.addCallback(
             object : SurfaceHolder.Callback {
@@ -141,6 +145,13 @@ class IcocaProjectionActivity : AppCompatActivity() {
             AppLog.w("ICCOA projection: touch channel not ready (encryption/negotiation still settling)")
         }
         return sent
+    }
+
+    override fun onDestroy() {
+        // The surface is about to be recycled; the mirror must not keep sampling it.
+        surfaceView?.let { ClusterProjectionController.onProjectionViewLost(it) }
+        surfaceView = null
+        super.onDestroy()
     }
 
     override fun onStart() {

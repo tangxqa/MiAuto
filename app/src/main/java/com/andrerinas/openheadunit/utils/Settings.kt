@@ -178,6 +178,17 @@ class Settings(private val context: Context) {
         set(value) { prefs.edit().putBoolean("cluster-map-host-activity", value).apply() }
 
     /**
+     * Reach the private DiLink 4 cluster display through the head unit's own adbd.
+     *
+     * DiLink 4 does not publish `fission_bg_xdjaVirtualSurface` as a presentation display, so the
+     * normal `setLaunchDisplayId` route cannot see it. This route reads the display id from
+     * `dumpsys display` and starts the host activity with `am start-activity --display`.
+     */
+    var clusterMapAdbRoute: Boolean
+        get() = prefs.getBoolean("cluster-map-adb-route", false)
+        set(value) { prefs.edit().putBoolean("cluster-map-adb-route", value).apply() }
+
+    /**
      * Mirror frame rate. The phone's stream is sampled, never re-decoded, so this caps the CPU and
      * GPU cost of the copy and nothing else.
      */

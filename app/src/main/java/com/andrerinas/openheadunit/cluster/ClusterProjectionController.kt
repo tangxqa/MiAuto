@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import android.view.View
 import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.Settings
 import com.andrerinas.openheadunit.view.IProjectionView
@@ -58,8 +59,11 @@ object ClusterProjectionController {
      */
     private const val WATCH_INTERVAL_MS = 500L
 
+    /** How long to wait before probing the private DiLink 4 display again. */
+    private const val ADB_RETRY_MS = 5_000L
+
     /** Where the mirror ended up being carried; also a diagnostic to report in the settings UI. */
-    enum class Route { NONE, PRESENTATION, ACTIVITY }
+    enum class Route { NONE, PRESENTATION, ACTIVITY, ADB }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -67,7 +71,7 @@ object ClusterProjectionController {
     private var enabled = false
     private var applicationContext: Context? = null
     private var hostContext = WeakReference<Context>(null)
-    private var sourceView: IProjectionView? = null
+    private var sourceView: View? = null
     private var sink: ClusterMirrorView? = null
 
     // ---- state derived from the inputs ----
@@ -77,7 +81,8 @@ object ClusterProjectionController {
     private var presentation: ClusterPresentation? = null
     private var hostActivity = WeakReference<ClusterHostActivity>(null)
     private var grabber: ClusterFrameGrabber? = null
-    private var grabberSource: IProjectionView? = null
+    private var grabberSource: View? = null
+    private var adbLaunchPending = false
     private var inFlight = false
     private var consecutiveFailures = 0
     private var failureReported = false
@@ -182,7 +187,7 @@ object ClusterProjectionController {
     }
 
     /** The activity that shows the phone's picture is up; remember it as the frame source. */
-    fun onProjectionViewAvailable(activity: Activity, view: IProjectionView) = post {
+    fun onProjectionViewAvailable(activity: Activity, view: View) = post {
         hostContext = WeakReference(activity)
         val changed = sourceView !== view
         sourceView = view
@@ -192,11 +197,19 @@ object ClusterProjectionController {
     }
 
     /** The projection view is going away; its surface is about to stop producing frames. */
-    fun onProjectionViewLost(view: IProjectionView) = post {
+    fun onProjectionViewLost(view: View) = post {
         if (sourceView !== view) return@post
         sourceView = null
         releaseGrabber()
         teardown("projection view lost")
+    }
+
+    /** Every [IProjectionView] implementation is a View; the AA call sites still pass the interface. */
+    fun onProjectionViewAvailable(activity: Activity, view: IProjectionView) =
+        (view as? View)?.let { onProjectionViewAvailable(activity, it) }
+
+    fun onProjectionViewLost(view: IProjectionView) {
+        (view as? View)?.let { onProjectionViewLost(it) }
     }
 
     /** A cluster window came up. */
@@ -221,6 +234,7 @@ object ClusterProjectionController {
         route = Route.NONE
         handler.removeCallbacks(pump)
         releaseGrabber()
+        scheduleAdbRetry()
     }
 
     /** The host activity hands itself over so [teardown] can finish it. */
@@ -248,7 +262,7 @@ object ClusterProjectionController {
 
     /** Set of cluster display names currently visible, for the settings screen's availability text. */
     fun describeDisplays(context: Context): String =
-        ClusterDisplayLocator.describeDetailed(context)
+        ClusterDisplayLocator.describeDetailed(context) + " adb=" + ClusterAdbRoute.lastStatus
 
     // ------------------------------------------------------------------ evaluation
 
@@ -273,6 +287,10 @@ object ClusterProjectionController {
             explicitDisplayId = settings.clusterMapDisplayId,
         )
         if (candidate == null) {
+            if (settings.clusterMapAdbRoute) {
+                evaluateAdb(context, settings, reason)
+                return
+            }
             if (!unavailableReported) {
                 unavailableReported = true
                 AppLog.i(
@@ -310,6 +328,86 @@ object ClusterProjectionController {
 
         ensureGrabber()
         startPump()
+    }
+
+    /**
+     * DiLink 4 keeps its cluster projection display private, so it is absent from the presentation
+     * list and cannot be reached with `setLaunchDisplayId`. The only route DiPlay found is the
+     * head unit's own adbd: discover the display id from `dumpsys display`, then start the host
+     * activity through `am start-activity --display`.
+     *
+     * The probe is blocking, so it runs on the ADB worker and reports back to the main looper.
+     */
+    private fun evaluateAdb(context: Context, settings: Settings, reason: String) {
+        if (adbLaunchPending) return
+        // The ADB activity is the sink; as long as it is alive, there is nothing to launch again.
+        // The route is claimed before the (asynchronous) launch so a sink callback that arrives
+        // first cannot trigger a second launch of the same window.
+        if (route == Route.ADB) {
+            ensureGrabber()
+            startPump()
+            return
+        }
+
+        val name = ClusterAdbProtocol.DISPLAY_NAME
+        val resolved = ClusterDisplayPolicy.viewport(
+            name,
+            ClusterDisplayPolicy.KNOWN_WIDTH,
+            ClusterDisplayPolicy.KNOWN_HEIGHT,
+            viewportModeOf(settings),
+        )
+        display = null
+        viewport = resolved
+        adbLaunchPending = true
+        AppLog.i("${TAG_PREFIX}$reason -> probing the ADB cluster display $name")
+
+        ClusterAdbRoute.probe(context.applicationContext) { displayId ->
+            handler.post {
+                adbLaunchPending = false
+                if (!enabled) return@post
+                if (displayId == null) {
+                    AppLog.w(
+                        "${TAG_PREFIX}ADB cluster display unavailable (${ClusterAdbRoute.lastStatus})"
+                    )
+                    unavailableReported = true
+                    teardown("adb cluster display unavailable", keepListener = true)
+                    scheduleAdbRetry()
+                    return@post
+                }
+                unavailableReported = false
+                val token = ClusterHostActivity.prepareAdbLaunch()
+                route = Route.ADB
+                ClusterAdbRoute.launch(context.applicationContext, displayId, token, resolved) { launched ->
+                    handler.post {
+                        if (!enabled) return@post
+                        if (!launched) {
+                            AppLog.w("${TAG_PREFIX}ADB cluster launch failed (${ClusterAdbRoute.lastStatus})")
+                            teardown("adb launch failed", keepListener = true)
+                            scheduleAdbRetry()
+                            return@post
+                        }
+                        ensureGrabber()
+                        startPump()
+                        AppLog.i("${TAG_PREFIX}ADB cluster activity launched on display $displayId")
+                    }
+                }
+            }
+        }
+    }
+
+    private val adbRetry = object : Runnable {
+        override fun run() {
+            if (!enabled) return
+            val settings = applicationContext?.let { settingsOf(it) }
+            if (settings?.clusterMapAdbRoute == true) reevaluate("adb retry")
+        }
+    }
+
+    private fun scheduleAdbRetry() {
+        if (!enabled) return
+        if (applicationContext?.let { settingsOf(it)?.clusterMapAdbRoute } != true) return
+        handler.removeCallbacks(adbRetry)
+        handler.postDelayed(adbRetry, ADB_RETRY_MS)
     }
 
     private fun openWindow(
@@ -475,6 +573,7 @@ object ClusterProjectionController {
 
     private fun teardown(reason: String, keepListener: Boolean = false) {
         handler.removeCallbacks(pump)
+        handler.removeCallbacks(adbRetry)
         closeWindow()
         releaseGrabber()
         if (!keepListener) {

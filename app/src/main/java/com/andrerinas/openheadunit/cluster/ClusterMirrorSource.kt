@@ -7,8 +7,8 @@ import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import com.andrerinas.openheadunit.utils.AppLog
-import com.andrerinas.openheadunit.view.IProjectionView
 
 /**
  * Produces the frames the cluster mirror draws.
@@ -38,12 +38,15 @@ sealed class ClusterFrameGrabber {
 
     companion object {
         /**
-         * Builds the grabber for a projection backend, or null when the backend cannot be sampled.
+         * Builds the grabber for a video view, or null when the backend cannot be sampled.
+         *
+         * Any view backed by a `TextureView` or `SurfaceView` is accepted, not only MiAuto's own
+         * projection views: the ICCOA host draws the phone stream into a plain `SurfaceView`.
          *
          * Null is a legitimate outcome (e.g. SurfaceView below API 24, where `PixelCopy` does not
          * exist); the controller then reports the feature as unsupported instead of failing.
          */
-        fun forView(view: IProjectionView): ClusterFrameGrabber? = when {
+        fun forView(view: View): ClusterFrameGrabber? = when {
             view is TextureView -> TextureViewGrabber(view)
             view is SurfaceView && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> SurfaceViewGrabber(view)
             else -> null

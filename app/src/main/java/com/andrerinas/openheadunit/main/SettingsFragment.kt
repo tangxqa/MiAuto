@@ -86,6 +86,7 @@ class SettingsFragment : Fragment() {
     private var pendingBydNavigationEnabled: Boolean? = null
     private var pendingClusterMapEnabled: Boolean? = null
     private var pendingClusterMapTrigger: Settings.ClusterTrigger? = null
+    private var pendingClusterMapAdbRoute: Boolean? = null
     private var pendingShowNavigationNotifications: Boolean? = null
     private var pendingSyncMediaSessionAaMetadata: Boolean? = null
     private var pendingResolution: Int? = null
@@ -214,6 +215,7 @@ class SettingsFragment : Fragment() {
         pendingBydNavigationEnabled = settings.bydNavigationEnabled
         pendingClusterMapEnabled = settings.clusterMapEnabled
         pendingClusterMapTrigger = settings.clusterMapTrigger
+        pendingClusterMapAdbRoute = settings.clusterMapAdbRoute
         pendingShowNavigationNotifications = settings.showNavigationNotifications
         pendingSyncMediaSessionAaMetadata = settings.syncMediaSessionWithAaMetadata
         pendingResolution = settings.resolutionId
@@ -331,6 +333,7 @@ class SettingsFragment : Fragment() {
         pendingBydNavigationEnabled = settings.bydNavigationEnabled
         pendingClusterMapEnabled = settings.clusterMapEnabled
         pendingClusterMapTrigger = settings.clusterMapTrigger
+        pendingClusterMapAdbRoute = settings.clusterMapAdbRoute
         pendingShowNavigationNotifications = settings.showNavigationNotifications
         pendingSyncMediaSessionAaMetadata = settings.syncMediaSessionWithAaMetadata
         pendingResolution = settings.resolutionId
@@ -465,6 +468,12 @@ class SettingsFragment : Fragment() {
             // refresh() re-reads it and starts or stops the navigation watch loop accordingly.
             com.andrerinas.openheadunit.cluster.ClusterProjectionController.refresh(requireContext())
         }
+        pendingClusterMapAdbRoute?.let {
+            settings.clusterMapAdbRoute = it
+            // Switching the route re-probes the private display immediately, and the controller
+            // closes an activity that is already up if the route was switched back off.
+            com.andrerinas.openheadunit.cluster.ClusterProjectionController.refresh(requireContext())
+        }
         pendingShowNavigationNotifications?.let { settings.showNavigationNotifications = it }
         pendingSyncMediaSessionAaMetadata?.let { settings.syncMediaSessionWithAaMetadata = it }
         pendingResolution?.let { settings.resolutionId = it }
@@ -590,6 +599,7 @@ class SettingsFragment : Fragment() {
                         pendingBydNavigationEnabled != settings.bydNavigationEnabled ||
                         pendingClusterMapEnabled != settings.clusterMapEnabled ||
                         pendingClusterMapTrigger != settings.clusterMapTrigger ||
+                        pendingClusterMapAdbRoute != settings.clusterMapAdbRoute ||
                         pendingShowNavigationNotifications != settings.showNavigationNotifications ||
                         pendingSyncMediaSessionAaMetadata != settings.syncMediaSessionWithAaMetadata ||
                         pendingResolution != settings.resolutionId ||
@@ -1253,6 +1263,27 @@ class SettingsFragment : Fragment() {
                 checkChanges()
                 updateSettingsList()
             }
+        ))
+
+        // DiLink 4's cluster display is private: it is absent from the presentation list, so the
+        // only way in is the head unit's own adbd. Off by default because it needs the driver to
+        // approve this app's ADB key once on the car's screen.
+        items.add(SettingItem.ToggleSettingEntry(
+            stableId = "clusterMapAdbRoute",
+            nameResId = R.string.cluster_map_adb_route_title,
+            descriptionResId = R.string.cluster_map_adb_route_description,
+            isChecked = pendingClusterMapAdbRoute ?: false,
+            onCheckedChanged = { enabled ->
+                pendingClusterMapAdbRoute = enabled
+                checkChanges()
+                updateSettingsList()
+            }
+        ))
+
+        items.add(SettingItem.ActionButton(
+            stableId = "clusterAdbAuthorize",
+            textResId = R.string.cluster_map_adb_authorize,
+            onClick = { authorizeClusterAdb() }
         ))
 
         items.add(SettingItem.ToggleSettingEntry(
@@ -2379,6 +2410,22 @@ class SettingsFragment : Fragment() {
         }
         clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.byd_diag_title), report))
         Toast.makeText(requireContext(), R.string.byd_diag_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Offers this app's ADB key to the head unit's own adbd.
+     *
+     * The approval dialog only appears on the car's screen while this call is asking, so it is the
+     * one ADB operation that may interrupt the driver; every background probe stays silent.
+     */
+    private fun authorizeClusterAdb() {
+        Toast.makeText(requireContext(), R.string.cluster_map_adb_authorizing, Toast.LENGTH_SHORT).show()
+        com.andrerinas.openheadunit.cluster.ClusterAdbRoute.authorize(requireContext()) { status ->
+            AppLog.i("Cluster ADB authorization: $status")
+            activity?.runOnUiThread {
+                if (isAdded) Toast.makeText(context, status, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun shouldShowItem(

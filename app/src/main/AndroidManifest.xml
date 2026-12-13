@@ -138,7 +138,7 @@
             android:name=".cluster.ClusterHostActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode"
             android:excludeFromRecents="true"
-            android:exported="false"
+            android:exported="true"
             android:resizeableActivity="true"
             android:theme="@style/AppTheme.Translucent" />
 

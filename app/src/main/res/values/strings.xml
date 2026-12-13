@@ -945,7 +945,7 @@
     <string name="byd_navigation_title">BYD HUD and instrument cluster</string>
     <string name="byd_navigation_description">Show Android Auto directions on supported BYD displays. Experimental; vehicle compatibility varies.</string>
     <string name="cluster_map_title">Instrument cluster map mirror</string>
-    <string name="cluster_map_description">Mirror the Android Auto picture onto the vehicle instrument cluster display. Experimental: it only works on a vehicle whose cluster area is shared with apps.</string>
+    <string name="cluster_map_description">Mirror the phone picture (Android Auto or ICCOA CarWith) onto the vehicle instrument cluster display. Experimental: it only works on a vehicle whose cluster area is shared with apps, or through the DiLink 4 ADB route below.</string>
     <string name="da_connection_setup">Connection setup</string>
     <string name="da_connection_setup_hint">Choose a connection and set up your car hotspot.</string>
     <string name="da_diagnostics">Diagnostics</string>
@@ -1088,4 +1088,8 @@
     <string name="cluster_map_trigger_always">Always</string>
     <string name="cluster_map_trigger_cruise">Cruise + nav</string>
     <string name="cluster_map_trigger_navigation">Nav only</string>
+    <string name="cluster_map_adb_route_title">DiLink 4 ADB route</string>
+    <string name="cluster_map_adb_route_description">Reach the private DiLink 4 cluster display through the head unit\'s own ADB. Turn on ADB over network in the car settings, tap Authorize ADB once, and approve the key on the car screen.</string>
+    <string name="cluster_map_adb_authorize">Authorize ADB</string>
+    <string name="cluster_map_adb_authorizing">Waiting for approval on the car screen…</string>
 </resources>

@@ -3,7 +3,11 @@ package com.andrerinas.openheadunit.connection
 import android.content.Context
 import android.os.Build
 import android.view.Surface
+import com.andrerinas.openheadunit.cluster.ClusterProjectionController
+import com.andrerinas.openheadunit.cluster.NavigationActivitySignal
 import com.andrerinas.openheadunit.connection.IcocaLinkState.Phase
+import com.andrerinas.openheadunit.hud.BydNavigationOutputs
+import com.andrerinas.openheadunit.hud.IcocaNavigationMapper
 import com.andrerinas.openheadunit.utils.AppLog
 import com.miauto.app.IccoaManager
 import com.ucar.vehiclesdk.UCarCommon
@@ -63,6 +67,10 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     @Volatile
     private var unsupported: String? = null
 
+    /** A projection session is up: cluster mirror and BYD outputs are running. */
+    @Volatile
+    private var sessionStarted = false
+
     /**
      * Starts (or restarts) the ICCOA link: SDK init once, then BLE advertising.
      *
@@ -95,12 +103,13 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
         manager.start()
     }
 
-    /** Stops advertising and tears the session down, keeping the SDK initialised for a restart. */
+    /** Starts advertising and tears the session down, keeping the SDK initialised for a restart. */
     fun stop() {
         if (!started) return
         started = false
         AppLog.i("ICCOA: stop()")
         manager.stop()
+        endSession("link stopped")
         _state.update { it.copy(phase = Phase.Idle, pinCode = null, errorCode = null) }
     }
 
@@ -114,6 +123,7 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     fun disconnectSession() {
         AppLog.i("ICCOA: disconnectSession()")
         manager.disconnectSession()
+        endSession("session disconnected")
         _state.update { it.copy(phase = Phase.Advertising, pinCode = null) }
     }
 
@@ -177,6 +187,11 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     override fun onConnectionStateChanged(state: Int, parameter: Int) {
         val phase = IcocaLinkState.phaseFor(state, _state.value.phase)
         AppLog.i("ICCOA: connection state=$state parameter=$parameter -> $phase")
+        // The SDK's session states are the only authoritative end-of-session signal; WFD_STOPPED
+        // means the channel blipped while the phone is still attached, so it must not end anything.
+        if (state == IcocaLinkState.DISCONNECTED || state == IcocaLinkState.FAILED) {
+            endSession("connection state $state")
+        }
         _state.update { current ->
             current.copy(
                 phase = phase,
@@ -197,10 +212,62 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     override fun onCastStarted() {
         AppLog.i("ICCOA: cast started")
         updatePhase(Phase.Connected)
+        beginSession()
     }
 
     override fun onNavigation(info: UCarCommon.NavigationInfo?) {
         _navigation.value = info
+        // Some phones publish a snapshot before the cast callback; the navigation stream is proof
+        // enough that a session exists, so let it bring the outputs up too.
+        if (info != null) beginSession()
+
+        val guidance = info?.let {
+            IcocaNavigationMapper.from(
+                IcocaNavigationMapper.Input(
+                    navigating = it.isNavigating,
+                    operation = it.operation,
+                    distance = it.distance,
+                    distanceUnit = it.distanceUnit,
+                    title1 = it.title1,
+                    title2 = it.title2,
+                    where = it.where,
+                )
+            )
+        }
+        BydNavigationOutputs.update(guidance)
+
+        if (info != null) {
+            NavigationActivitySignal.onClusterStatus(info.isNavigating)
+            if (info.isNavigating) {
+                val meters = IcocaNavigationMapper.meters(info.distance, info.distanceUnit)
+                if (meters != null) NavigationActivitySignal.onNextTurnDistance(meters)
+                else NavigationActivitySignal.onPosition()
+            } else {
+                // No route, but the phone is still talking: this is the cruise case the
+                // CRUISE_AND_NAV tier exists for, and the timestamp is what keeps it alive.
+                NavigationActivitySignal.onPosition()
+            }
+        }
+    }
+
+    /** Brings the cluster mirror and BYD outputs up once per session. */
+    private fun beginSession() {
+        if (sessionStarted) return
+        sessionStarted = true
+        AppLog.i("ICCOA: session started")
+        BydNavigationOutputs.start(appContext)
+        ClusterProjectionController.onSessionStarted(appContext)
+    }
+
+    /** Tears the session-scoped outputs down; safe when no session was ever started. */
+    private fun endSession(reason: String) {
+        if (!sessionStarted) return
+        sessionStarted = false
+        AppLog.i("ICCOA: session ended ($reason)")
+        _navigation.value = null
+        BydNavigationOutputs.stop()
+        ClusterProjectionController.onSessionStopped()
+        NavigationActivitySignal.reset()
     }
 
     /**
